@@ -145,13 +145,21 @@ def delete_all(cli_ctx, skip_confirmation):
 @click.option(
     "--dashboard-port", default=9002, show_default=True, help="Port of the emulator dashboard."
 )
+@click.option(
+    "--model",
+    type=click.Choice(["T2T1", "T1B1"]),
+    default="T2T1",
+    show_default=True,
+    help="Device to emulate, `T2T1` for a Model T or `T1B1` for a Model One.",
+)
 @click.option("--seed", help="BIP39 mnemonic for the device. Defaults to the `all all ...` seed.")
-def start_emulator(cli_ctx, port, dashboard_port, seed):
-    """Start a Trezor Model T emulator from trezor-user-env"""
+@click.option("--pin", default="", help="PIN to lock the device with. No PIN by default.")
+def start_emulator(cli_ctx, port, dashboard_port, model, seed, pin):
+    """Start a Trezor emulator from trezor-user-env"""
     from ape_trezor.client import EMULATOR_URL_ENV_VAR
     from ape_trezor.emulator import DEFAULT_SEED, start_emulator
 
-    start_emulator(port, dashboard_port, seed=seed or DEFAULT_SEED)
+    start_emulator(port, dashboard_port, model=model, seed=seed or DEFAULT_SEED, pin=pin)
     cli_ctx.logger.success(
         f"Trezor emulator running. Open http://127.0.0.1:{dashboard_port} to see it."
     )

@@ -3,8 +3,9 @@ import pytest
 from ape.exceptions import SignatureError
 from ape.logging import LogLevel
 from eth_pydantic_types import HexBytes
+from trezorlib.client import PassphraseSetting
 from trezorlib.exceptions import Cancelled, DeviceLockedError
-from trezorlib.messages import SafetyCheckLevel
+from trezorlib.messages import Capability, SafetyCheckLevel
 from trezorlib.transport import TransportException
 
 from ape_trezor.client import (
@@ -14,6 +15,7 @@ from ape_trezor.client import (
     open_session,
 )
 from ape_trezor.exceptions import (
+    TrezorAccountError,
     TrezorClientConnectionError,
     TrezorDeviceLockedError,
     TrezorDeviceNotFoundError,
@@ -32,7 +34,9 @@ def mock_get_transport(mocker):
 
 @pytest.fixture
 def patch_create_default_client(mocker, mock_device_session, mock_get_transport):
+    mocker.patch("ape_trezor.client._session_cache", None)
     mock_device_client = mocker.MagicMock()
+    mock_device_client.features.passphrase_protection = False
     mock_device_client.get_session.return_value = mock_device_session
 
     patch = mocker.patch("ape_trezor.client.get_default_client")
@@ -44,6 +48,11 @@ def patch_create_default_client(mocker, mock_device_session, mock_get_transport)
 @pytest.fixture
 def mock_signing_call(request, mocker):
     return mocker.patch(f"ape_trezor.client.{request.param}")
+
+
+@pytest.fixture
+def mock_get_passphrase(mocker):
+    return mocker.patch("ape_trezor.client.get_passphrase", return_value="hunter2")
 
 
 @pytest.fixture
@@ -147,6 +156,28 @@ def test_open_session_connection_failure(
     assert err_info.type is expected_error
 
 
+@pytest.mark.parametrize(
+    ("passphrase_protection", "capabilities", "expected_passphrase"),
+    [
+        pytest.param(False, [], PassphraseSetting.AUTO, id="protection-off"),
+        pytest.param(True, [Capability.PassphraseEntry], PassphraseSetting.AUTO, id="device-entry"),
+        pytest.param(True, [], "hunter2", id="host-entry"),
+    ],
+)
+def test_open_session_passphrase(
+    patch_create_default_client,
+    mock_get_passphrase,
+    passphrase_protection,
+    capabilities,
+    expected_passphrase,
+):
+    mock_device_client = patch_create_default_client.return_value
+    mock_device_client.features.passphrase_protection = passphrase_protection
+    mock_device_client.features.capabilities = capabilities
+    assert open_session() is open_session()
+    mock_device_client.get_session.assert_called_once_with(passphrase=expected_passphrase)
+
+
 class TestTrezorClient:
     @pytest.fixture
     def client(self, hd_path, mock_device_session):
@@ -192,6 +223,11 @@ class TestTrezorAccountClient:
         patch.assert_called_once_with(
             account_client.session, account_hd_path.address_n, b"Hello Apes"
         )
+
+    def test_check_address_not_in_wallet(self, account_client, mock_get_address):
+        mock_get_address.return_value = "0xE3747e6341E0d3430e6Ea9e2346cdDCc2F8a4b5b"
+        with pytest.raises(TrezorAccountError, match="not in the open Trezor wallet"):
+            account_client.check_address()
 
     def test_sign_static_fee_transaction(
         self,

@@ -214,4 +214,6 @@ class EmulatorAccount(TrezorAccount):
 
 def _create_client(address: AddressType, hd_path: HDPath):
     # Separated so can be mocked easily in tests.
-    return TrezorAccountClient(address, hd_path)
+    client = TrezorAccountClient(address, hd_path)
+    client.check_address()
+    return client

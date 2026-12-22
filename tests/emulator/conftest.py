@@ -6,10 +6,12 @@ from contextlib import contextmanager
 
 import pytest
 from ape import accounts, networks
+from trezorlib import models
 from trezorlib.debuglink import DebugLink, LayoutContent
+from trezorlib.models import TrezorModel
 from trezorlib.transport import get_transport
 
-from ape_trezor.client import EMULATOR_URL_ENV_VAR, get_emulator_path
+from ape_trezor.client import EMULATOR_URL_ENV_VAR, get_emulator_path, open_session
 
 HOME_SCREEN = "Homescreen"
 ADDRESS_SCREEN_TITLE = "Signing address"
@@ -24,21 +26,40 @@ def debug_link():
     debug_link.close()
 
 
+@pytest.fixture(scope="session")
+def device_model() -> TrezorModel:
+    return open_session().client.model
+
+
+@pytest.fixture(autouse=True)
+def mock_prompt_pin(mocker, debug_link):
+    return mocker.patch(
+        "ape_trezor.client.prompt_pin",
+        side_effect=lambda _request: debug_link.encode_pin(debug_link.state().pin),
+    )
+
+
 @contextmanager
 def answer_device_prompts(
-    debug_link: DebugLink, should_approve: Callable[[LayoutContent], bool]
+    debug_link: DebugLink,
+    device_model: TrezorModel,
+    should_approve: Callable[[LayoutContent], bool],
 ) -> Iterator[None]:
     stop_event = threading.Event()
+    # A Model One reports no screen contents. Every poll answers whatever prompt is up.
+    screen_readable = device_model is not models.T1B1
 
     def answer_prompts():
         while not stop_event.is_set():
             layout = debug_link.read_layout(wait=False)
-            if layout.main_component() == HOME_SCREEN:
-                time.sleep(SCREEN_POLL_SECONDS)
+            if screen_readable and layout.main_component() == HOME_SCREEN:
+                pass
             elif should_approve(layout):
                 debug_link.press_yes()
             else:
                 debug_link.press_no()
+
+            time.sleep(SCREEN_POLL_SECONDS)
 
     answerer = threading.Thread(target=answer_prompts, daemon=True)
     answerer.start()
@@ -48,15 +69,17 @@ def answer_device_prompts(
 
 
 @pytest.fixture
-def approve_on_device(debug_link):
-    with answer_device_prompts(debug_link, lambda _layout: True):
+def approve_on_device(debug_link, device_model):
+    with answer_device_prompts(debug_link, device_model, lambda _layout: True):
         yield
 
 
 @pytest.fixture
-def reject_on_device(debug_link):
+def reject_on_device(debug_link, device_model):
     # The address screen has no cancel, its no button opens an "Address mismatch?" help dialog.
-    with answer_device_prompts(debug_link, lambda layout: layout.title() == ADDRESS_SCREEN_TITLE):
+    with answer_device_prompts(
+        debug_link, device_model, lambda layout: layout.title() == ADDRESS_SCREEN_TITLE
+    ):
         yield
 
 

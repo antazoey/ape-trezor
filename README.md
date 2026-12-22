@@ -69,6 +69,24 @@ trezor:
   hd_path: "m/44'/1'/0'/0"
 ```
 
+## PIN and passphrase
+
+A Trezor Model One asks for its PIN on your computer.
+The device shows the digits in a scrambled grid, and you type the position of each digit using this layout:
+
+```
+7 8 9
+4 5 6
+1 2 3
+```
+
+When passphrase protection is on, a Model One asks for the passphrase on your computer and a touchscreen Trezor asks on the device.
+Leave it empty to open the standard wallet.
+On a Model One, set the `PASSPHRASE` environment variable to skip the prompt.
+
+The plugin asks once per run.
+An account only signs when the open wallet contains it, so enter the same passphrase you used when adding the account.
+
 ## List Accounts
 
 To list just your Trezor accounts in `ape`, do:
@@ -148,7 +166,7 @@ ape trezor list
 
 Open http://127.0.0.1:9002 to see the device screen and press its buttons.
 
-Use `--seed` to start the emulator with your own mnemonic, and `--port` / `--dashboard-port` to change the ports.
+Use `--model T1B1` to emulate a Trezor Model One, `--pin` to lock the device with a PIN, `--seed` to start the emulator with your own mnemonic, and `--port` / `--dashboard-port` to change the ports.
 Stop it with:
 
 ```bash

@@ -2,17 +2,20 @@ import json
 import shutil
 import subprocess
 import time
+from pathlib import Path
 
+from ape_trezor._emulator_relay import RELAY_PORT_OFFSET
 from ape_trezor.exceptions import TrezorClientError
 
 CONTAINER_NAME = "ape-trezor-emulator"
 TREZOR_USER_ENV_IMAGE = "ghcr.io/trezor/trezor-user-env:latest"
 CONTROLLER_PORT = 9001
-EMULATOR_MODEL = "T2T1"
-EMULATOR_FIRMWARE = "2-main"
+EMULATOR_FIRMWARES = {"T2T1": "2-main", "T1B1": "1-main"}
 DEFAULT_SEED = " ".join(["all"] * 12)
 EMULATOR_READY_TIMEOUT_SECONDS = 60
 CONTROLLER_RESPONSE_TIMEOUT_SECONDS = 180
+EMULATOR_PORT = 21324
+RELAY_SCRIPT = Path(__file__).parent / "_emulator_relay.py"
 
 
 def run_command(*args: str) -> str:
@@ -57,30 +60,36 @@ def send_controller_commands(*commands: dict):
                 raise TrezorClientError(f"Trezor emulator command failed: {response}")
 
 
-def start_emulator(port: int, dashboard_port: int, seed: str = DEFAULT_SEED):
+def start_emulator(
+    port: int, dashboard_port: int, model: str = "T2T1", seed: str = DEFAULT_SEED, pin: str = ""
+):
     stop_emulator()
     run_command(
-        "docker", "run", "-d", "--name", CONTAINER_NAME, "-e", "TREZOR_UDP_IP=0.0.0.0",
+        "docker", "run", "-d", "--name", CONTAINER_NAME,
         "-p", f"{CONTROLLER_PORT}:9001", "-p", f"{dashboard_port}:9002",
-        "-p", f"{port}:21324/udp", "-p", f"{port + 1}:21325/udp",
+        "-p", f"{port}:{EMULATOR_PORT + RELAY_PORT_OFFSET}/udp",
+        "-p", f"{port + 1}:{EMULATOR_PORT + 1 + RELAY_PORT_OFFSET}/udp",
         TREZOR_USER_ENV_IMAGE,
     )  # fmt: skip
     send_controller_commands(
         {
             "type": "emulator-start",
-            "model": EMULATOR_MODEL,
-            "version": EMULATOR_FIRMWARE,
+            "model": model,
+            "version": EMULATOR_FIRMWARES[model],
             "wipe": True,
         },
         {
             "type": "emulator-setup",
             "mnemonic": seed,
-            "pin": "",
+            "pin": pin,
             "passphrase_protection": False,
             "label": "ape",
             "needs_backup": False,
         },
     )
+    run_command(
+        "docker", "exec", "-d", CONTAINER_NAME, "python3", "-c", RELAY_SCRIPT.read_text()
+    )  # fmt: skip
 
 
 def stop_emulator():

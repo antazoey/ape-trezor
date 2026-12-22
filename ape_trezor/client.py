@@ -7,7 +7,16 @@ from urllib.parse import urlsplit
 import click
 from ape.exceptions import SignatureError
 from ape.logging import logger
-from trezorlib.client import Session, get_default_client
+from eth_account.messages import encode_typed_data
+from trezorlib import models
+from trezorlib.cli import get_passphrase
+from trezorlib.cli.ui import ClickUI
+from trezorlib.client import (
+    PassphraseSetting,
+    Session,
+    TrezorClient as LibTrezorClient,
+    get_default_client,
+)
 from trezorlib.device import apply_settings
 from trezorlib.ethereum import (
     get_address,
@@ -18,7 +27,7 @@ from trezorlib.ethereum import (
     sign_typed_data_hash,
 )
 from trezorlib.exceptions import Cancelled, DeviceLockedError, PinException, TrezorFailure
-from trezorlib.messages import SafetyCheckLevel
+from trezorlib.messages import Capability, PinMatrixRequest, SafetyCheckLevel
 from trezorlib.transport import TransportException, get_transport
 
 from ape_trezor.exceptions import (
@@ -40,6 +49,8 @@ if TYPE_CHECKING:
 
 EMULATOR_URL_ENV_VAR = "APE_TREZOR_EMULATOR_URL"
 
+_session_cache: Session | None = None
+
 
 def get_emulator_path(url: str) -> str:
     emulator_address = urlsplit(url if "://" in url else f"udp://{url}")
@@ -55,7 +66,28 @@ def prompt_pairing_code() -> str:
     return click.prompt("Enter pairing code from device")
 
 
+def prompt_pin(request: PinMatrixRequest) -> str:
+    return ClickUI().get_pin(request)
+
+
+def choose_passphrase(client: LibTrezorClient) -> str | PassphraseSetting:
+    features = client.features
+    needs_host_entry = (
+        features.passphrase_protection and Capability.PassphraseEntry not in features.capabilities
+    )
+    return get_passphrase() if needs_host_entry else PassphraseSetting.AUTO
+
+
 def open_session() -> Session:
+    # Keep one session per process: every new session asks for the passphrase again.
+    global _session_cache
+    if _session_cache is None:
+        _session_cache = connect_session()
+
+    return _session_cache
+
+
+def connect_session() -> Session:
     emulator_url = os.environ.get(EMULATOR_URL_ENV_VAR)
     device_path = get_emulator_path(emulator_url) if emulator_url else os.environ.get("TREZOR_PATH")
     try:
@@ -73,8 +105,9 @@ def open_session() -> Session:
             app_name="Ape Framework",
             path_or_transport=transport,
             code_entry_callback=prompt_pairing_code,
+            pin_callback=prompt_pin,
         )
-        return client.get_session()
+        return client.get_session(passphrase=choose_passphrase(client))
 
     except DeviceLockedError as err:
         raise TrezorDeviceLockedError() from err
@@ -153,6 +186,18 @@ class TrezorAccountClient:
     def address(self) -> str:
         return self._address
 
+    def check_address(self):
+        try:
+            wallet_address = get_address(self.session, self._account_hd_path.address_n)
+        except PinException as err:
+            raise InvalidPinError() from err
+
+        if wallet_address.lower() != self._address.lower():
+            raise TrezorAccountError(
+                f"Account '{self._address}' is not in the open Trezor wallet. "
+                "Use the passphrase the account was added with."
+            )
+
     def sign_personal_message(self, message: bytes) -> tuple[int, bytes, bytes]:
         """
         Sign an Ethereum message only following the EIP 191 specification and
@@ -179,6 +224,11 @@ class TrezorAccountClient:
         Returns:
             tuple[int, bytes, bytes]: A signature tuple.
         """
+        hash_only_firmware = self.session.client.model is models.T1B1
+        if hash_only_firmware:
+            signable_message = encode_typed_data(full_message=data)
+            return self.sign_typed_data_hash(signable_message.header, signable_message.body)
+
         with self._await_device_confirmation():
             signed_data: EthereumMessageSignature = sign_typed_data(
                 self.session,
@@ -240,6 +290,9 @@ class TrezorAccountClient:
 
         except Cancelled as err:
             raise SignatureError("Signing was rejected on the Trezor device.") from err
+
+        except PinException as err:
+            raise InvalidPinError() from err
 
         except TrezorFailure as err:
             if "forbidden key path" in str(err).lower():

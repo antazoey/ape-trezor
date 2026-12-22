@@ -77,6 +77,14 @@ jobs:
     emulator:
         runs-on: ubuntu-latest
 
+        strategy:
+            matrix:
+                include:
+                - model: T2T1
+                  pin: ""
+                - model: T1B1
+                  pin: "1234"
+
         env:
             APE_TREZOR_EMULATOR_URL: udp://127.0.0.1:21324
 
@@ -94,7 +102,7 @@ jobs:
           run: uv sync --group test
 
         - name: Start Trezor Emulator
-          run: uv run ape trezor start-emulator
+          run: uv run ape trezor start-emulator --model ${{ matrix.model }} --pin "${{ matrix.pin }}"
 
         - name: Run Emulator Tests
           run: uv run ape test tests/emulator -n 0 -s --no-cov
